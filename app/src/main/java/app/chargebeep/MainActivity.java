@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
@@ -12,6 +13,8 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -19,6 +22,7 @@ import android.widget.TextView;
 /** The settings screen: switch the watch on or off, choose what it does, and try it out. */
 public class MainActivity extends Activity {
     private SharedPreferences prefs;
+    private TextView volumeWarn;
 
     private int dp(int v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
@@ -62,19 +66,45 @@ public class MainActivity extends Activity {
         box.addView(option("battery", false, "Also beep and speak at every 10% on battery"));
         box.addView(option("quiet", false, "Quiet at night (10 pm to 7 am)"));
 
+        TextView sh = new TextView(this);
+        sh.setText("Play the sound through");
+        sh.setTypeface(null, Typeface.BOLD);
+        sh.setPadding(0, dp(12), 0, 0);
+        box.addView(sh);
+        RadioGroup rg = new RadioGroup(this);
+        String[][] opts = {{"alarm", "Alarm volume (plays even on silent)"}, {"media", "Media volume"}, {"notif", "Notification volume"}};
+        String cur = prefs.getString("sound", "alarm");
+        for (int k = 0; k < opts.length; k++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setId(100 + k);
+            rb.setText(opts[k][1]);
+            rb.setTextSize(16);
+            rg.addView(rb);
+            if (opts[k][0].equals(cur)) rb.setChecked(true);
+        }
+        rg.setOnCheckedChangeListener((g, id) -> {
+            prefs.edit().putString("sound", opts[id - 100][0]).apply();
+            checkVolume();
+        });
+        box.addView(rg);
+        volumeWarn = new TextView(this);
+        volumeWarn.setTextColor(0xFFDC2626);
+        volumeWarn.setTypeface(null, Typeface.BOLD);
+        box.addView(volumeWarn);
+
         Button now = new Button(this);
         now.setText("🔊 Announce now");
         now.setAllCaps(false);
         now.setOnClickListener(v -> send(ChargeService.ACTION_ANNOUNCE));
         box.addView(now);
         Button test = new Button(this);
-        test.setText("Test the beep");
+        test.setText("🔔 Test the sound (beep and voice)");
         test.setAllCaps(false);
         test.setOnClickListener(v -> send(ChargeService.ACTION_BEEP));
         box.addView(test);
 
         TextView tip = new TextView(this);
-        tip.setText("The sound uses the notification volume. If the watch stops after a while, open Settings → Apps → Charge Beep → Battery and choose Unrestricted (No restrictions).");
+        tip.setText("If the watch stops after a while, open Settings → Apps → Charge Beep → Battery and choose Unrestricted (No restrictions). The voice uses the phone's text-to-speech engine (Settings → Text-to-speech).");
         tip.setTextColor(0xFF64748B);
         tip.setPadding(0, dp(14), 0, 0);
         box.addView(tip);
@@ -83,6 +113,22 @@ public class MainActivity extends Activity {
         sv.addView(box);
         setContentView(sv);
         if (on.isChecked()) ChargeService.start(this);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        checkVolume();
+    }
+
+    private void checkVolume() {
+        if (volumeWarn == null) return;
+        AudioManager am = getSystemService(AudioManager.class);
+        int st = ChargeService.stream(this);
+        int v = am.getStreamVolume(st), max = am.getStreamMaxVolume(st);
+        if (v == 0) volumeWarn.setText("⚠ That volume is at 0, so you will hear nothing. Turn it up in the phone's sound settings.");
+        else if (v * 3 < max) volumeWarn.setText("That volume is low (" + v + " of " + max + ").");
+        else volumeWarn.setText("");
     }
 
     private View option(String key, boolean def, String label) {

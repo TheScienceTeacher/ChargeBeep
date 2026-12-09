@@ -42,7 +42,9 @@ public class ChargeService extends Service {
     private TextToSpeech tts;
     private boolean ttsReady;
     private String pendingSpeech;
+    private boolean ttsFailed;
     private ToneGenerator tone;
+    private int toneStream = -1;
     private int lastLevel = -1;
     private int lastPlugged = -1;
     private Intent lastBattery;
@@ -57,6 +59,17 @@ public class ChargeService extends Service {
 
     static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    /** Which volume the beep and the voice use: "alarm" (default, plays even on silent), "media" or "notif". */
+    static int stream(Context c) {
+        String v = prefs(c).getString("sound", "alarm");
+        return "media".equals(v) ? AudioManager.STREAM_MUSIC : "notif".equals(v) ? AudioManager.STREAM_NOTIFICATION : AudioManager.STREAM_ALARM;
+    }
+
+    private static int usage(Context c) {
+        String v = prefs(c).getString("sound", "alarm");
+        return "media".equals(v) ? AudioAttributes.USAGE_MEDIA : "notif".equals(v) ? AudioAttributes.USAGE_NOTIFICATION : AudioAttributes.USAGE_ALARM;
     }
 
     static void start(Context c) {
@@ -74,20 +87,17 @@ public class ChargeService extends Service {
         Notification n = note("Watching the battery…");
         if (Build.VERSION.SDK_INT >= 34) startForeground(NOTE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         else startForeground(NOTE_ID, n);
-        try {
-            tone = new ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100);
-        } catch (RuntimeException e) {
-            tone = null;
-        }
         tts = new TextToSpeech(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
                 tts.setLanguage(Locale.UK);
-                tts.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
                 ttsReady = true;
                 if (pendingSpeech != null) {
-                    say(pendingSpeech);
+                    speakNow(pendingSpeech);
                     pendingSpeech = null;
                 }
+            } else {
+                ttsFailed = true;
+                getSystemService(NotificationManager.class).notify(NOTE_ID, note("The phone's speech engine did not start, so only the beeps will play. Check Settings → Text-to-speech."));
             }
         });
         Intent sticky = registerReceiver(receiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
@@ -100,8 +110,11 @@ public class ChargeService extends Service {
         if (ACTION_ANNOUNCE.equals(a) && lastBattery != null) {
             beep(1);
             say(describe(lastBattery));
-        } else if (ACTION_BEEP.equals(a)) {
-            beep(1);
+        } else if (ACTION_BEEP.equals(a)) {            // the test button: always plays, even in quiet hours
+            playBeep(1);
+            if (ttsFailed) return START_STICKY;
+            if (ttsReady) speakNow("This is Charge Beep. The sound is working.");
+            else pendingSpeech = "This is Charge Beep. The sound is working.";
         }
         return START_STICKY;
     }
@@ -175,8 +188,24 @@ public class ChargeService extends Service {
     }
 
     private void beep(int times) {
-        if (tone == null || !prefs(this).getBoolean("beep", true) || quietNow()) return;
-        for (int k = 0; k < times; k++) main.postDelayed(() -> tone.startTone(ToneGenerator.TONE_PROP_BEEP, 180), k * 300L);
+        if (!prefs(this).getBoolean("beep", true) || quietNow()) return;
+        playBeep(times);
+    }
+
+    private void playBeep(int times) {
+        int st = stream(this);
+        if (tone == null || toneStream != st) {                 // (re)make it for the chosen volume
+            if (tone != null) tone.release();
+            try {
+                tone = new ToneGenerator(st, ToneGenerator.MAX_VOLUME);
+                toneStream = st;
+            } catch (RuntimeException e) {
+                tone = null;
+                return;
+            }
+        }
+        final ToneGenerator t = tone;
+        for (int k = 0; k < times; k++) main.postDelayed(() -> t.startTone(ToneGenerator.TONE_PROP_BEEP2, 250), k * 400L);
     }
 
     private void say(String text) {
@@ -185,7 +214,13 @@ public class ChargeService extends Service {
             pendingSpeech = text;
             return;
         }
+        speakNow(text);
+    }
+
+    private void speakNow(String text) {
+        tts.setAudioAttributes(new AudioAttributes.Builder().setUsage(usage(this)).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
         Bundle b = new Bundle();
+        b.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, stream(this));
         main.postDelayed(() -> tts.speak(text, TextToSpeech.QUEUE_ADD, b, "cb" + (utter++)), 700);   // after the beep
     }
 
